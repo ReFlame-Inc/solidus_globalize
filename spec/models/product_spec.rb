@@ -88,14 +88,20 @@ module Spree
           end
         end
 
-        it "does not return duplicate products when chained with ascend_by_name" do
-          Globalize.storage[:globalize_fallbacks] = nil
+        it "does not return duplicate products when chained with ascend_by_name or descend_by_name under configured fallbacks" do
+          SolidusGlobalize::Config.supported_locales = [:en, :de]
+          SolidusGlobalize::Fallbacks.config!
+
           bilingual_product = I18n.with_locale(:en) { create(:product, name: "Classic Mug") }
           bilingual_product.translations.create!(locale: "de", name: "Classic Tasse")
+          fallback_product = I18n.with_locale(:en) { create(:product, name: "Classic Alpha") }
 
           I18n.with_locale(:de) do
-            results = described_class.like_any([:name], ["Classic"]).ascend_by_name
-            expect(results.map(&:id)).to eq([bilingual_product.id])
+            asc_results = described_class.like_any([:name], ["Classic"]).ascend_by_name
+            desc_results = described_class.like_any([:name], ["Classic"]).descend_by_name
+
+            expect(asc_results.map(&:id)).to eq([fallback_product.id, bilingual_product.id])
+            expect(desc_results.map(&:id)).to eq([bilingual_product.id, fallback_product.id])
           end
         end
 

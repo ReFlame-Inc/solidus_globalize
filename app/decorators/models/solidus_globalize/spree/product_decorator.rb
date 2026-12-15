@@ -43,6 +43,11 @@ module SolidusGlobalize
             end
           end
 
+          if translatable_fields.include?(:name)
+            scope :ascend_by_name, -> { order(localized_name_sort_expression(:asc)) }
+            scope :descend_by_name, -> { order(localized_name_sort_expression(:desc)) }
+          end
+
           # Allow to filter products through their translations, too
           def self.like_any(fields, values)
             translations = ::Spree::Product::Translation.arel_table
@@ -64,6 +69,31 @@ module SolidusGlobalize
               .select(:spree_product_id)
 
             where(arel_table[:id].in(matching_product_ids.arel).or(base_clauses))
+          end
+
+          def self.localized_name_sort_expression(direction)
+            dir = (direction.to_sym == :desc) ? "DESC" : "ASC"
+            locales = [::Globalize.locale, *Array(::Globalize.fallbacks(::Globalize.locale)), I18n.default_locale]
+              .compact
+              .map(&:to_s)
+              .uniq
+            t_table = connection.quote_table_name(::Spree::Product::Translation.table_name)
+            p_table = connection.quote_table_name(table_name)
+            name_col = connection.quote_column_name(:name)
+            locale_col = connection.quote_column_name(:locale)
+            fk_col = connection.quote_column_name(:spree_product_id)
+            pk_col = connection.quote_column_name(primary_key)
+
+            subqueries = locales.map do |loc|
+              "(SELECT #{t_table}.#{name_col} FROM #{t_table} " \
+                "WHERE #{t_table}.#{fk_col} = #{p_table}.#{pk_col} " \
+                "AND #{t_table}.#{locale_col} = #{connection.quote(loc)} " \
+                "AND #{t_table}.#{name_col} IS NOT NULL AND #{t_table}.#{name_col} != '' " \
+                "LIMIT 1)"
+            end
+            subqueries << "#{p_table}.#{name_col}"
+
+            Arel.sql("COALESCE(#{subqueries.join(", ")}) #{dir}")
           end
         end
       end

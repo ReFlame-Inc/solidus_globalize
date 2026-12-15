@@ -35,14 +35,28 @@ class AddLocaleToFriendlyIdSlugs < SolidusSupport::Migration[4.2]
   private
 
   def duplicate_scoped_slugs_across_locales?
+    slug_expr, type_expr, scope_expr = rollback_uniqueness_expressions
+
     select_value(<<~SQL.squish).present?
       SELECT 1
       FROM #{quote_table_name(:friendly_id_slugs)}
       WHERE #{quote_column_name(:scope)} IS NOT NULL
         AND #{quote_column_name(:sluggable_type)} IS NOT NULL
-      GROUP BY #{quote_column_name(:slug)}, #{quote_column_name(:sluggable_type)}, #{quote_column_name(:scope)}
+      GROUP BY #{slug_expr}, #{type_expr}, #{scope_expr}
       HAVING COUNT(*) > 1
       LIMIT 1
     SQL
+  end
+
+  def rollback_uniqueness_expressions
+    slug_col = quote_column_name(:slug)
+    type_col = quote_column_name(:sluggable_type)
+    scope_col = quote_column_name(:scope)
+
+    if connection.adapter_name.match?(/mysql/i)
+      ["SUBSTR(#{slug_col}, 1, 70)", "SUBSTR(#{type_col}, 1, 50)", "SUBSTR(#{scope_col}, 1, 70)"]
+    else
+      [slug_col, type_col, scope_col]
+    end
   end
 end

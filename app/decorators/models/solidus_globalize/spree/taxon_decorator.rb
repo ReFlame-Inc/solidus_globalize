@@ -163,11 +163,18 @@ module SolidusGlobalize
       def existing_child_permalink_locales
         locales = []
         if persisted?
-          locales.concat(translations.where.not(permalink: [nil, ""]).pluck(:locale))
+          locales.concat(
+            translations
+              .where.not(permalink: [nil, ""])
+              .or(translations.where.not(name: [nil, ""]))
+              .pluck(:locale)
+          )
         end
         translations.target.each do |translation|
           next if translation.marked_for_destruction?
-          locales << translation.locale if translation.locale.present? && translation.permalink.present?
+          if translation.locale.present? && (translation.permalink.present? || translation.name.present?)
+            locales << translation.locale
+          end
         end
         locales.map(&:to_sym).uniq
       end

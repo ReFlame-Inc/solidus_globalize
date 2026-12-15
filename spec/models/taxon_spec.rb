@@ -448,6 +448,22 @@ module Spree
         expect(I18n.with_locale(:es) { child.permalink }).to eq("#{root_es}/bolsas")
         expect(I18n.with_locale(:en) { child.permalink }).to eq("store-two/bags")
       end
+
+      it "cascades into existing child translations that have a raw name but nil permalink when parent is translated" do
+        taxonomy = I18n.with_locale(:en) { create(:taxonomy, name: "Books") }
+        root = taxonomy.root
+        child = I18n.with_locale(:en) { create(:taxon, taxonomy: taxonomy, parent: root, name: "Kids") }
+
+        child.translations.create!(locale: "es", name: "Niños", permalink: nil)
+        expect(child.translations.find_by!(locale: "es").permalink).to be_nil
+
+        I18n.with_locale(:es) { root.update!(name: "Libros") }
+        child.reload
+
+        expect(child.translations.find_by!(locale: "es").permalink).to eq("libros/ninos")
+        expect(I18n.with_locale(:es) { described_class.friendly.find("libros/ninos") }).to eq(child)
+        expect(I18n.with_locale(:en) { child.permalink }).to eq("books/kids")
+      end
     end
   end
 end

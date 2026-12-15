@@ -189,4 +189,21 @@ RSpec.describe AddLocaleToFriendlyIdSlugs do
     expect(unique_index.columns).to eq(["slug", "sluggable_type", "scope", "locale"])
     expect(unique_index.unique).to be(true)
   end
+
+  it "raises IrreversibleMigration on MySQL when scoped slugs collide within the 70/50/70 rollback index prefix" do
+    run_migration(:up)
+
+    slug_model = Class.new(isolated_base) do
+      self.table_name = "friendly_id_slugs"
+    end
+    prefix = "a" * 70
+    slug_model.create!(slug: "#{prefix}-en", sluggable_id: 1, sluggable_type: "Spree::Product", scope: "tenant-1", locale: "en")
+    slug_model.create!(slug: "#{prefix}-es", sluggable_id: 2, sluggable_type: "Spree::Product", scope: "tenant-1", locale: "es")
+
+    allow(connection).to receive(:adapter_name).and_return("Mysql2")
+
+    expect { run_migration(:down) }.to raise_error(ActiveRecord::IrreversibleMigration, /duplicate/i)
+    expect(connection.column_exists?(:friendly_id_slugs, :locale)).to be(true)
+    expect(connection.indexes(:friendly_id_slugs).find { |idx| idx.name == "index_friendly_id_slugs_uniqueness" }).not_to be_nil
+  end
 end
