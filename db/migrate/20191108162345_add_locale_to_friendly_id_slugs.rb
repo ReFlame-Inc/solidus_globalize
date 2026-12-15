@@ -7,14 +7,20 @@ class AddLocaleToFriendlyIdSlugs < SolidusSupport::Migration[4.2]
 
     remove_index :friendly_id_slugs, [:slug, :sluggable_type]
     add_index :friendly_id_slugs, [:slug, :sluggable_type, :locale],
-      length: {slug: 120, sluggable_type: 50, locale: 16}
+      length: {slug: 140, sluggable_type: 50, locale: 16}
     remove_index :friendly_id_slugs, [:slug, :sluggable_type, :scope]
     add_index :friendly_id_slugs, [:slug, :sluggable_type, :scope, :locale],
-      length: {slug: 60, sluggable_type: 50, scope: 60, locale: 16}, unique: true, name: :index_friendly_id_slugs_uniqueness
+      length: {slug: 70, sluggable_type: 50, scope: 70, locale: 16}, unique: true, name: :index_friendly_id_slugs_uniqueness
     add_index :friendly_id_slugs, :locale
   end
 
   def down
+    if duplicate_scoped_slugs_across_locales?
+      raise ActiveRecord::IrreversibleMigration,
+        "Cannot revert AddLocaleToFriendlyIdSlugs because friendly_id_slugs contains " \
+        "duplicate (slug, sluggable_type, scope) entries across locales."
+    end
+
     remove_index :friendly_id_slugs, :locale
     remove_index :friendly_id_slugs, name: :index_friendly_id_slugs_uniqueness
     add_index :friendly_id_slugs, [:slug, :sluggable_type, :scope],
@@ -24,5 +30,19 @@ class AddLocaleToFriendlyIdSlugs < SolidusSupport::Migration[4.2]
       length: {slug: 140, sluggable_type: 50}
 
     remove_column :friendly_id_slugs, :locale
+  end
+
+  private
+
+  def duplicate_scoped_slugs_across_locales?
+    select_value(<<~SQL.squish).present?
+      SELECT 1
+      FROM #{quote_table_name(:friendly_id_slugs)}
+      WHERE #{quote_column_name(:scope)} IS NOT NULL
+        AND #{quote_column_name(:sluggable_type)} IS NOT NULL
+      GROUP BY #{quote_column_name(:slug)}, #{quote_column_name(:sluggable_type)}, #{quote_column_name(:scope)}
+      HAVING COUNT(*) > 1
+      LIMIT 1
+    SQL
   end
 end

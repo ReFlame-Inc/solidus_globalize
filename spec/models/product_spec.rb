@@ -2,6 +2,19 @@
 
 module Spree
   RSpec.describe Product, type: :model do
+    around do |example|
+      previous_supported_locales = SolidusGlobalize::Config.supported_locales
+      previous_fallbacks = Globalize.storage[:globalize_fallbacks]&.dup
+      previous_locale = I18n.locale
+      previous_globalize_locale = Globalize.storage[:globalize_locale]
+      example.run
+    ensure
+      SolidusGlobalize::Config.supported_locales = previous_supported_locales
+      Globalize.storage[:globalize_fallbacks] = previous_fallbacks
+      I18n.locale = previous_locale
+      Globalize.storage[:globalize_locale] = previous_globalize_locale
+    end
+
     let(:product) { create(:product) }
     let(:taxon) { create(:taxon) }
 
@@ -75,6 +88,31 @@ module Spree
           end
         end
 
+        it "does not return duplicate products when chained with ascend_by_name" do
+          Globalize.storage[:globalize_fallbacks] = nil
+          bilingual_product = I18n.with_locale(:en) { create(:product, name: "Classic Mug") }
+          bilingual_product.translations.create!(locale: "de", name: "Classic Tasse")
+
+          I18n.with_locale(:de) do
+            results = described_class.like_any([:name], ["Classic"]).ascend_by_name
+            expect(results.map(&:id)).to eq([bilingual_product.id])
+          end
+        end
+
+        it "does not return duplicate products when chained with non-translated ordering under configured fallbacks" do
+          SolidusGlobalize::Config.supported_locales = [:en, :de]
+          SolidusGlobalize::Fallbacks.config!
+
+          bilingual_product = I18n.with_locale(:en) { create(:product, name: "Classic Mug") }
+          bilingual_product.translations.create!(locale: "de", name: "Classic Tasse")
+
+          I18n.with_locale(:de) do
+            results = described_class.like_any([:name], ["Classic"]).ascend_by_updated_at
+            expect(results.map(&:id)).to eq([bilingual_product.id])
+            expect(results.count).to eq(1)
+          end
+        end
+
         it "does not match translations in unrelated locales" do
           french_product = I18n.with_locale(:en) { create(:product, name: "Standard Mug") }
           french_product.translations.create!(locale: "fr", name: "Tasse Parisienne")
@@ -84,12 +122,15 @@ module Spree
           end
         end
 
-        it "respects Globalize.with_locale when searching translations" do
+        it "restricts translation search strictly to I18n.locale and I18n.default_locale" do
           localized_product = I18n.with_locale(:en) { create(:product, name: "Plain Mug") }
           localized_product.translations.create!(locale: "de", name: "Keramikbecher")
 
-          Globalize.with_locale(:de) do
-            expect(described_class.like_any([:name], ["Keramikbecher"])).to include(localized_product)
+          I18n.with_locale(:es) do
+            Globalize.with_locale(:de) do
+              expect(described_class.like_any([:name], ["Keramikbecher"])).not_to include(localized_product)
+              expect(described_class.like_any([:name], ["Plain"])).to include(localized_product)
+            end
           end
         end
       end

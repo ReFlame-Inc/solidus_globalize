@@ -144,6 +144,63 @@ module Spree
         expect(I18n.with_locale(:en) { hats.permalink }).to eq("categories/hats")
       end
 
+      it "cascades default-locale parent rename to child and grandchild locales that rely on parent fallback" do
+        taxonomy = I18n.with_locale(:en) { create(:taxonomy, name: "Books") }
+        root = taxonomy.root
+        I18n.with_locale(:fr) { root.update!(name: "Livres") }
+
+        kids = I18n.with_locale(:en) { create(:taxon, taxonomy: taxonomy, parent: root, name: "Kids") }
+        I18n.with_locale(:es) { kids.update!(name: "Niños") }
+        I18n.with_locale(:fr) { kids.update!(name: "Enfants") }
+
+        stories = I18n.with_locale(:es) { create(:taxon, taxonomy: taxonomy, parent: kids, name: "Cuentos") }
+        untranslated_sibling = I18n.with_locale(:en) { create(:taxon, taxonomy: taxonomy, parent: root, name: "Fiction") }
+
+        [kids, stories].each(&:reload)
+        expect(I18n.with_locale(:es) { kids.permalink }).to eq("books/ninos")
+        expect(I18n.with_locale(:fr) { kids.permalink }).to eq("livres/enfants")
+        expect(I18n.with_locale(:es) { stories.permalink }).to eq("books/ninos/cuentos")
+
+        # Rename parent in :en; :es child/grandchild falling back to :en must update while :fr stays on "livres"
+        I18n.with_locale(:en) { root.update!(name: "New Books") }
+
+        [root, kids, stories, untranslated_sibling].each(&:reload)
+
+        expect(I18n.with_locale(:en) { root.permalink }).to eq("new-books")
+        expect(I18n.with_locale(:en) { kids.permalink }).to eq("new-books/kids")
+        expect(I18n.with_locale(:es) { kids.permalink }).to eq("new-books/ninos")
+        expect(I18n.with_locale(:fr) { kids.permalink }).to eq("livres/enfants")
+        expect(I18n.with_locale(:es) { stories.permalink }).to eq("new-books/ninos/cuentos")
+        expect(FriendlyId::Slug.where(sluggable: kids, locale: "es").pluck(:slug))
+          .to contain_exactly("books/ninos", "new-books/ninos")
+
+        expect(untranslated_sibling.translation_for(:es, false)).to be_nil
+        expect(I18n.with_locale(:en) { untranslated_sibling.permalink }).to eq("new-books/fiction")
+      end
+
+      it "uses fresh parent permalinks from the database when updating a child with a stale cached parent" do
+        taxonomy = I18n.with_locale(:en) { create(:taxonomy, name: "Store") }
+        root = taxonomy.root
+        I18n.with_locale(:es) { root.update!(name: "Tienda") }
+
+        child = I18n.with_locale(:en) { create(:taxon, taxonomy: taxonomy, parent: root, name: "Art") }
+        I18n.with_locale(:es) { child.update!(name: "Arte") }
+
+        # Load child and prime its cached parent association and parent translations in memory
+        loaded_child = Spree::Taxon.find(child.id)
+        expect(I18n.with_locale(:es) { loaded_child.parent.permalink }).to eq("tienda")
+
+        # Update parent via a separate instance in the database
+        I18n.with_locale(:es) { Spree::Taxon.find(root.id).update!(name: "Nuevo") }
+        expect(I18n.with_locale(:es) { Spree::Taxon.find(child.id).permalink }).to eq("nuevo/arte")
+
+        # Updating the already-loaded child must NOT overwrite the prefix with stale "tienda"
+        I18n.with_locale(:es) { loaded_child.update!(name: "Nuevo Arte") }
+        loaded_child.reload
+
+        expect(I18n.with_locale(:es) { loaded_child.permalink }).to eq("nuevo/nuevo-arte")
+      end
+
       it "falls back through Globalize.fallbacks when parent has neither target nor default locale permalink" do
         Globalize.fallbacks = {de: [:de, :fr, :en], fr: [:fr, :en], en: [:en, :fr]}
 

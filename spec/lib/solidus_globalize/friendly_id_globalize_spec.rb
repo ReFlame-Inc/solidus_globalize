@@ -253,6 +253,59 @@ RSpec.describe "Internalized FriendlyId::Globalize" do
       expect(Spree::Product.friendly.find("updated-mug")).to eq(product)
     end
 
+    it "prevents explicit slug and nested translation updates from stealing another product's historic slug" do
+      product1 = I18n.with_locale(:en) { create(:product, name: "First Mug") }
+      I18n.with_locale(:es) { product1.update!(name: "Taza Antigua") }
+      old_es_slug = I18n.with_locale(:es) { product1.slug }
+      expect(old_es_slug).to eq("taza-antigua")
+      I18n.with_locale(:es) { product1.update!(name: "Taza Moderna", slug: nil) }
+
+      product2 = I18n.with_locale(:en) { create(:product, name: "Second Mug") }
+      I18n.with_locale(:es) { product2.update!(name: "Otra Taza") }
+
+      # Explicit slug update in :es must not steal product1's historic :es slug
+      I18n.with_locale(:es) { product2.update!(slug: old_es_slug) }
+      product2.reload
+      expect(I18n.with_locale(:es) { product2.slug }).to start_with("#{old_es_slug}-")
+      expect(I18n.with_locale(:es) { product2.slug }).not_to eq(old_es_slug)
+      I18n.with_locale(:es) do
+        expect(Spree::Product.friendly.find(old_es_slug)).to eq(product1)
+        expect(Spree::Product.friendly.find(product2.slug)).to eq(product2)
+      end
+
+      # Nested translations_attributes update (including mixed case) must also disambiguate
+      product3 = I18n.with_locale(:en) { create(:product, name: "Third Mug") }
+      product3.update!(
+        translations_attributes: [
+          {locale: "es", name: "Tercera Taza", slug: "Taza-Antigua"}
+        ]
+      )
+      product3.reload
+      expect(I18n.with_locale(:es) { product3.slug }).to start_with("#{old_es_slug}-")
+      expect(I18n.with_locale(:es) { product3.slug }).not_to eq(old_es_slug)
+      I18n.with_locale(:es) do
+        expect(Spree::Product.friendly.find(old_es_slug)).to eq(product1)
+      end
+
+      # Self-reversion via explicit slug update still succeeds with original historic slug
+      I18n.with_locale(:es) { product1.update!(slug: old_es_slug) }
+      product1.reload
+      expect(I18n.with_locale(:es) { product1.slug }).to eq(old_es_slug)
+
+      # Non-conflicting custom casing in nested translation update stays untouched
+      previous_available_locales = I18n.available_locales
+      I18n.available_locales = (previous_available_locales + [:"pt-BR"]).uniq
+      product2.update!(
+        translations_attributes: [
+          {locale: "pt-BR", name: "Produtos", slug: "pt-BR_link"}
+        ]
+      )
+      product2.reload
+      expect(I18n.with_locale(:"pt-BR") { product2.slug }).to eq("pt-BR_link")
+    ensure
+      I18n.available_locales = previous_available_locales if defined?(previous_available_locales) && previous_available_locales
+    end
+
     it "persists exact locale strings (including BCP-47) in friendly_id_slugs and resolves per-locale history" do
       previous_available_locales = I18n.available_locales
       I18n.available_locales = (previous_available_locales + [:es, :fr, :de, :"pt-BR", :"es-MX", :"zh-CN"]).uniq
@@ -330,11 +383,6 @@ RSpec.describe "Internalized FriendlyId::Globalize" do
           extend FriendlyId
 
           friendly_id :title, use: [:history, :globalize]
-
-          def should_generate_new_friendly_id?
-            raw_translated_attribute(::Globalize.locale, :slug).blank? &&
-              raw_translated_attribute(::Globalize.locale, :title).present?
-          end
         end
 
         item = I18n.with_locale(:en) { klass.create!(title: "English Only") }
@@ -348,6 +396,53 @@ RSpec.describe "Internalized FriendlyId::Globalize" do
         ActiveRecord::Base.connection.drop_table(:test_blank_slug_history_item_translations, if_exists: true)
         ActiveRecord::Base.connection.drop_table(:test_blank_slug_history_items, if_exists: true)
       end
+    end
+
+    it "does not fabricate a localized translation or history when updating an en-only product in another locale" do
+      product = I18n.with_locale(:en) { create(:product, name: "Wool Coat") }
+
+      I18n.with_locale(:de) do
+        product.update!(price: 49.99, updated_at: 1.minute.from_now)
+      end
+      product.reload
+
+      expect(product.translations.pluck(:locale)).to eq(["en"])
+      expect(FriendlyId::Slug.where(sluggable: product, locale: "de")).to be_empty
+
+      I18n.with_locale(:de) { product.update!(name: "Wollmantel") }
+      product.reload
+
+      expect(I18n.with_locale(:de) { product.slug }).to eq("wollmantel")
+      expect(I18n.with_locale(:en) { product.slug }).to eq("wool-coat")
+      expect(FriendlyId::Slug.where(sluggable: product, locale: "de").pluck(:slug)).to eq(["wollmantel"])
+    end
+
+    it "does not fabricate a localized slug from fallback name when saving a partial translation with blank name" do
+      product = I18n.with_locale(:en) { create(:product, name: "Wool Coat") }
+
+      I18n.with_locale(:de) { product.update!(description: "Warm") }
+      product.reload
+
+      de_translation = product.translation_for(:de, false)
+      expect(de_translation).to be_present
+      expect(de_translation.description).to eq("Warm")
+      expect(de_translation.name).to be_nil
+      expect(de_translation.slug).to be_nil
+      expect(FriendlyId::Slug.where(sluggable: product, locale: "de")).to be_empty
+
+      product.update!(translations_attributes: [{locale: "fr", description: "Chaud"}])
+      product.reload
+
+      fr_translation = product.translation_for(:fr, false)
+      expect(fr_translation).to be_present
+      expect(fr_translation.name).to be_nil
+      expect(fr_translation.slug).to be_nil
+      expect(FriendlyId::Slug.where(sluggable: product, locale: "fr")).to be_empty
+
+      I18n.with_locale(:de) { product.update!(name: "Wollmantel") }
+      product.reload
+      expect(I18n.with_locale(:de) { product.slug }).to eq("wollmantel")
+      expect(FriendlyId::Slug.where(sluggable: product, locale: "de").pluck(:slug)).to eq(["wollmantel"])
     end
 
     it "regenerates slug from updated nested translations_attributes even after reading cached translation" do
@@ -405,6 +500,31 @@ RSpec.describe "Internalized FriendlyId::Globalize" do
         expect(Spree::Product.friendly.exists?("old-boots")).to be(true)
         expect(Spree::Product.friendly.exists?("nonexistent-boots")).to be(false)
       end
+    end
+
+    it "resolves historic slugs on distinct and with_translations scopes without invalid PostgreSQL DISTINCT ORDER BY SQL" do
+      product = I18n.with_locale(:en) { create(:product, name: "Vintage Scarf") }
+      I18n.with_locale(:de) { product.update!(name: "Alter Schal") }
+      I18n.with_locale(:de) { product.update!(name: "Neuer Schal", slug: nil) }
+
+      queries = []
+      callback = ->(_name, _started, _finished, _unique_id, payload) do
+        queries << payload[:sql] if payload[:sql]
+      end
+
+      I18n.with_locale(:de) do
+        ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+          expect(Spree::Product.distinct.friendly.find("alter-schal")).to eq(product)
+          expect(Spree::Product.with_translations(:de, :en).friendly.find("alter-schal")).to eq(product)
+        end
+
+        expect(Spree::Product.where.not(id: product.id).friendly.find("alter-schal", allow_nil: true)).to be_nil
+      end
+
+      invalid_distinct_order_queries = queries.select do |sql|
+        sql.match?(/SELECT\s+DISTINCT\b.*ORDER\s+BY\b.*friendly_id_slugs/im)
+      end
+      expect(invalid_distinct_order_queries).to be_empty
     end
   end
 

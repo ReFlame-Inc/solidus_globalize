@@ -70,10 +70,8 @@ RSpec.describe AddLocaleToFriendlyIdSlugs do
     lookup_lengths = composite_options.fetch([:slug, :sluggable_type, :locale])[:length]
     unique_lengths = composite_options.fetch([:slug, :sluggable_type, :scope, :locale])[:length]
 
-    expect(lookup_lengths[:locale]).to eq(16)
-    expect(lookup_lengths.values.sum).to be <= 191
-    expect(unique_lengths[:locale]).to eq(16)
-    expect(unique_lengths.values.sum).to be <= 191
+    expect(lookup_lengths).to eq(slug: 140, sluggable_type: 50, locale: 16)
+    expect(unique_lengths).to eq(slug: 70, sluggable_type: 50, scope: 70, locale: 16)
 
     run_migration(:up)
 
@@ -142,8 +140,15 @@ RSpec.describe AddLocaleToFriendlyIdSlugs do
     end.to raise_error(ActiveRecord::NotNullViolation)
   end
 
-  it "reverts cleanly on migrate down" do
+  it "reverts cleanly on migrate down when no conflicting non-null scoped rows exist" do
     run_migration(:up)
+
+    slug_model = Class.new(isolated_base) do
+      self.table_name = "friendly_id_slugs"
+    end
+    slug_model.create!(slug: "shared", sluggable_id: 1, sluggable_type: "Spree::Product", scope: nil, locale: "en")
+    slug_model.create!(slug: "shared", sluggable_id: 2, sluggable_type: "Spree::Product", scope: nil, locale: "es")
+
     run_migration(:down)
 
     expect(connection.column_exists?(:friendly_id_slugs, :locale)).to be(false)
@@ -161,5 +166,27 @@ RSpec.describe AddLocaleToFriendlyIdSlugs do
 
     run_migration(:up)
     expect(connection.column_exists?(:friendly_id_slugs, :locale)).to be(true)
+  end
+
+  it "raises IrreversibleMigration without mutating schema when duplicate scoped slugs exist across locales" do
+    run_migration(:up)
+
+    slug_model = Class.new(isolated_base) do
+      self.table_name = "friendly_id_slugs"
+    end
+    slug_model.create!(slug: "summer-shirt", sluggable_id: 1, sluggable_type: "Spree::Product", scope: "tenant-1", locale: "en")
+    slug_model.create!(slug: "summer-shirt", sluggable_id: 2, sluggable_type: "Spree::Product", scope: "tenant-1", locale: "es")
+
+    expect { run_migration(:down) }.to raise_error(ActiveRecord::IrreversibleMigration, /duplicate/i)
+
+    expect(connection.column_exists?(:friendly_id_slugs, :locale)).to be(true)
+
+    indexes = connection.indexes(:friendly_id_slugs)
+    expect(indexes.find { |idx| idx.columns == ["locale"] }).not_to be_nil
+    expect(indexes.find { |idx| idx.columns == ["slug", "sluggable_type", "locale"] }).not_to be_nil
+    unique_index = indexes.find { |idx| idx.name == "index_friendly_id_slugs_uniqueness" }
+    expect(unique_index).not_to be_nil
+    expect(unique_index.columns).to eq(["slug", "sluggable_type", "scope", "locale"])
+    expect(unique_index.unique).to be(true)
   end
 end

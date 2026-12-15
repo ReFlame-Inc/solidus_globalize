@@ -109,8 +109,9 @@ module FriendlyId
     end
 
     def should_generate_new_friendly_id?
-      raw_translated_attribute(::Globalize.locale, friendly_id_config.slug_column).blank? &&
-        !send(friendly_id_config.base).nil?
+      locale = ::Globalize.locale
+      raw_translated_attribute(locale, friendly_id_config.slug_column).blank? &&
+        has_raw_slug_source?(locale)
     end
 
     def raw_translated_attribute(locale, attr_name)
@@ -120,6 +121,13 @@ module FriendlyId
       else
         existing_translation_for(locale_sym)&.public_send(attr_name)
       end
+    end
+
+    def persisted_translated_attribute(locale, attr_name)
+      translation = existing_translation_for(locale)
+      return nil unless translation&.persisted?
+
+      translation.public_send("#{attr_name}_in_database")
     end
 
     private
@@ -134,11 +142,56 @@ module FriendlyId
     end
 
     def generate_slug_for_current_locale(normalized_slug = nil, force: false)
-      return unless force || should_generate_new_friendly_id?
+      if force || should_generate_new_friendly_id?
+        candidates = ::FriendlyId::Candidates.new(self, normalized_slug || send(friendly_id_config.base))
+        slug = slug_generator.generate(candidates) || resolve_friendly_id_conflict(candidates)
+        write_translated_slug(slug, ::Globalize.locale)
+      else
+        resolve_explicit_slug_conflict_for_current_locale
+      end
+    end
 
-      candidates = ::FriendlyId::Candidates.new(self, normalized_slug || send(friendly_id_config.base))
-      slug = slug_generator.generate(candidates) || resolve_friendly_id_conflict(candidates)
-      write_translated_slug(slug, ::Globalize.locale)
+    def resolve_explicit_slug_conflict_for_current_locale
+      slug_column = friendly_id_config.slug_column
+      locale = ::Globalize.locale.to_sym
+      raw_slug = raw_translated_attribute(locale, slug_column)
+      return if raw_slug.blank?
+
+      persisted_slug = persisted_translated_attribute(locale, slug_column)
+      return if raw_slug == persisted_slug
+
+      raw_slug_str = raw_slug.to_s
+      normalized = normalize_friendly_id(raw_slug_str)
+      generator = slug_generator
+      conflicting = !generator.available?(raw_slug_str) ||
+        (normalized.present? && normalized != raw_slug_str && !generator.available?(normalized))
+      return unless conflicting
+
+      conflict_base = normalized.presence || raw_slug_str
+      write_translated_slug(resolve_friendly_id_conflict([conflict_base]), locale)
+    end
+
+    def has_raw_slug_source?(locale)
+      base = friendly_id_config.base
+      return false if base.nil?
+
+      if base.respond_to?(:to_sym) && translated?(base)
+        return raw_translated_attribute(locale, base).present?
+      end
+
+      base_value = send(base)
+      return false if base_value.nil?
+
+      if base_value.is_a?(Array)
+        translated_symbols = base_value.flatten.select do |candidate|
+          candidate.is_a?(Symbol) && translated?(candidate)
+        end
+        if translated_symbols.any?
+          return translated_symbols.any? { |sym| raw_translated_attribute(locale, sym).present? }
+        end
+      end
+
+      true
     end
 
     def write_translated_slug(slug, locale = ::Globalize.locale)

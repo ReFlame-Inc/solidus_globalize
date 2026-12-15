@@ -44,11 +44,16 @@ module FriendlyId
         end
 
         def slug_table_record_for_locale(slug_value, locale)
-          select("#{quoted_table_name}.*")
-            .joins(:slugs)
+          scoped_ids = unscope(:order, :limit, :offset).distinct(false).reselect(arel_table[primary_key])
+          sluggable_id = ::FriendlyId::Slug
             .where(slug_history_clause(slug_value, locale))
-            .order(::FriendlyId::Slug.arel_table[:id].desc)
-            .first
+            .where(sluggable_id: scoped_ids)
+            .order(id: :desc)
+            .limit(1)
+            .pick(:sluggable_id)
+          return nil if sluggable_id.nil?
+
+          unscope(:order).find_by(primary_key => sluggable_id)
         end
 
         def slug_history_clause(slug_value, locales = [::Globalize.locale.to_s])

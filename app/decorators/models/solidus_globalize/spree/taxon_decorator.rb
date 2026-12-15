@@ -142,8 +142,12 @@ module SolidusGlobalize
         update_child_permalinks(changed_locales)
       end
 
-      def cascade_permalinks_for_locales(locales)
-        matching_locales = locales.select { |locale| translation_for(locale, false).present? }
+      def cascade_permalinks_for_locales(changed_parent_locales)
+        changed_locales = Array(changed_parent_locales).map(&:to_sym).uniq
+        matching_locales = existing_child_permalink_locales.select do |child_locale|
+          changed_locales.include?(child_locale) ||
+            changed_locales.include?(parent_permalink_locale_for(child_locale))
+        end
         return if matching_locales.empty?
 
         ::Globalize.with_locale(matching_locales.first) do
@@ -156,11 +160,16 @@ module SolidusGlobalize
         @_changed_permalink_locales = nil
       end
 
-      def persisted_translated_attribute(locale, attr_name)
-        translation = existing_translation_for(locale)
-        return nil unless translation&.persisted?
-
-        translation.public_send("#{attr_name}_in_database")
+      def existing_child_permalink_locales
+        locales = []
+        if persisted?
+          locales.concat(translations.where.not(permalink: [nil, ""]).pluck(:locale))
+        end
+        translations.target.each do |translation|
+          next if translation.marked_for_destruction?
+          locales << translation.locale if translation.locale.present? && translation.permalink.present?
+        end
+        locales.map(&:to_sym).uniq
       end
 
       def parameterize_permalink_segment(text, locale = ::Globalize.locale)
@@ -183,19 +192,50 @@ module SolidusGlobalize
       end
 
       def parent_permalink_for(locale)
-        return nil unless parent.present?
+        resolved_parent_permalink_entry(locale)&.last
+      end
 
+      def parent_permalink_locale_for(locale)
+        resolved_parent_permalink_entry(locale)&.first
+      end
+
+      def resolved_parent_permalink_entry(locale)
         candidate_locales = [locale, ::I18n.default_locale, *Array(::Globalize.fallbacks(locale))]
           .compact
           .map(&:to_sym)
           .uniq
 
+        if in_memory_parent?
+          candidate_locales.each do |candidate_locale|
+            value = parent.raw_translated_attribute(candidate_locale, :permalink)
+            return [candidate_locale, value] if value.present?
+          end
+          return nil
+        end
+
+        return nil if parent_id.blank?
+
+        permalinks_by_locale = ::Spree::Taxon::Translation
+          .where(spree_taxon_id: parent_id, locale: candidate_locales.map(&:to_s))
+          .pluck(:locale, :permalink)
+          .to_h
+
         candidate_locales.each do |candidate_locale|
-          value = parent.raw_translated_attribute(candidate_locale, :permalink)
-          return value if value.present?
+          value = permalinks_by_locale[candidate_locale.to_s]
+          return [candidate_locale, value] if value.present?
         end
 
         nil
+      end
+
+      def in_memory_parent?
+        return false unless association(:parent).loaded? && parent.present?
+        return false if parent_id.present? && parent.persisted? && parent.id != parent_id
+
+        !parent.persisted? ||
+          parent.changed? ||
+          parent.globalize.stash.values.any?(&:present?) ||
+          parent.translations.target.any? { |t| t.new_record? || t.changed? }
       end
 
       ::Spree::Taxon.prepend self

@@ -46,13 +46,24 @@ module SolidusGlobalize
           # Allow to filter products through their translations, too
           def self.like_any(fields, values)
             translations = ::Spree::Product::Translation.arel_table
-            source = fields.product(values, [translations, arel_table])
-            clauses = source.map do |(field, value, arel)|
-              arel[field].matches("%#{value}%")
+            locales = [I18n.locale, I18n.default_locale].compact.map(&:to_s).uniq
+
+            translation_clauses = fields.product(values).map do |(field, value)|
+              translations[field].matches("%#{value}%")
             end.inject(:or)
 
-            locales = [::Globalize.locale, I18n.locale, I18n.default_locale].compact.map(&:to_s).uniq
-            joins(:translations).where(translations[:locale].in(locales)).where(clauses).distinct
+            base_clauses = fields.product(values).map do |(field, value)|
+              arel_table[field].matches("%#{value}%")
+            end.inject(:or)
+
+            return all unless translation_clauses
+
+            matching_product_ids = ::Spree::Product::Translation
+              .where(translations[:locale].in(locales))
+              .where(translation_clauses)
+              .select(:spree_product_id)
+
+            where(arel_table[:id].in(matching_product_ids.arel).or(base_clauses))
           end
         end
       end
@@ -68,6 +79,19 @@ module SolidusGlobalize
       end
 
       private
+
+      def normalize_slug
+        return super unless translated?(:slug)
+
+        locale = ::Globalize.locale
+        raw_slug = raw_translated_attribute(locale, :slug)
+        return if raw_slug.blank?
+
+        normalized = normalize_friendly_id(raw_slug)
+        return if normalized == raw_slug
+
+        write_translated_slug(normalized, locale)
+      end
 
       def duplicate_translations(old_product)
         old_product.translations.each do |translation|
