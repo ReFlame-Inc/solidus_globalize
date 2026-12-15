@@ -51,7 +51,8 @@ module SolidusGlobalize
               arel[field].matches("%#{value}%")
             end.inject(:or)
 
-            joins(:translations).where(translations[:locale].eq(I18n.locale)).where(clauses)
+            locales = [::Globalize.locale, I18n.locale, I18n.default_locale].compact.map(&:to_s).uniq
+            joins(:translations).where(translations[:locale].in(locales)).where(clauses).distinct
           end
         end
       end

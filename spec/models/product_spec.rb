@@ -54,6 +54,45 @@ module Spree
           expect(described_class.like_any([:name, :description], ["手工艺品"])).to include(product)
         end
       end
+
+      context "when falling back to the default locale" do
+        it "returns products that only have a default-locale translation" do
+          fallback_product = I18n.with_locale(:en) { create(:product, name: "Fallback Ceramic Mug") }
+
+          I18n.with_locale(:de) do
+            expect(described_class.like_any([:name], ["Fallback"])).to include(fallback_product)
+          end
+        end
+
+        it "does not return duplicate products when both current and default locales match" do
+          bilingual_product = I18n.with_locale(:en) { create(:product, name: "Alpine Mug") }
+          bilingual_product.translations.create!(locale: "de", name: "Alpine Tasse")
+
+          I18n.with_locale(:de) do
+            results = described_class.like_any([:name], ["Alpine"])
+            expect(results.to_a).to eq([bilingual_product])
+            expect(results.count).to eq(1)
+          end
+        end
+
+        it "does not match translations in unrelated locales" do
+          french_product = I18n.with_locale(:en) { create(:product, name: "Standard Mug") }
+          french_product.translations.create!(locale: "fr", name: "Tasse Parisienne")
+
+          I18n.with_locale(:de) do
+            expect(described_class.like_any([:name], ["Parisienne"])).not_to include(french_product)
+          end
+        end
+
+        it "respects Globalize.with_locale when searching translations" do
+          localized_product = I18n.with_locale(:en) { create(:product, name: "Plain Mug") }
+          localized_product.translations.create!(locale: "de", name: "Keramikbecher")
+
+          Globalize.with_locale(:de) do
+            expect(described_class.like_any([:name], ["Keramikbecher"])).to include(localized_product)
+          end
+        end
+      end
     end
 
     context "when soft-deleting" do
