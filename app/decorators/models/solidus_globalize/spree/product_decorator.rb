@@ -3,6 +3,28 @@
 module SolidusGlobalize
   module Spree
     module ProductDecorator
+      module LocalizedNameSortRelation
+        def distinct(value = true)
+          relation = super
+          if value && @_localized_name_sort_sql
+            relation = relation.send(:with_localized_name_sort_projection, @_localized_name_sort_sql)
+          end
+          relation
+        end
+
+        private
+
+        def with_localized_name_sort_projection(sort_sql)
+          return self if select_values.any? { |value| value.to_s == sort_sql }
+
+          if select_values.empty?
+            select(arel_table[Arel.star], Arel.sql(sort_sql))
+          else
+            select(Arel.sql(sort_sql))
+          end
+        end
+      end
+
       def self.prepended(base)
         translatable_fields = ::SolidusGlobalize::Config.translatable_fields[base.to_s]
         base.class_eval do
@@ -44,8 +66,8 @@ module SolidusGlobalize
           end
 
           if translatable_fields.include?(:name)
-            scope :ascend_by_name, -> { order(localized_name_sort_expression(:asc)) }
-            scope :descend_by_name, -> { order(localized_name_sort_expression(:desc)) }
+            scope :ascend_by_name, -> { order_by_localized_name(:asc) }
+            scope :descend_by_name, -> { order_by_localized_name(:desc) }
           end
 
           # Allow to filter products through their translations, too
@@ -71,8 +93,16 @@ module SolidusGlobalize
             where(arel_table[:id].in(matching_product_ids.arel).or(base_clauses))
           end
 
-          def self.localized_name_sort_expression(direction)
+          def self.order_by_localized_name(direction)
             dir = (direction.to_sym == :desc) ? "DESC" : "ASC"
+            sort_sql = localized_name_sort_sql
+            relation = all.extending(LocalizedNameSortRelation)
+            relation.instance_variable_set(:@_localized_name_sort_sql, sort_sql)
+            relation = relation.send(:with_localized_name_sort_projection, sort_sql) if relation.distinct_value
+            relation.order(Arel.sql("#{sort_sql} #{dir}"))
+          end
+
+          def self.localized_name_sort_sql
             locales = [::Globalize.locale, *Array(::Globalize.fallbacks(::Globalize.locale)), I18n.default_locale]
               .compact
               .map(&:to_s)
@@ -93,7 +123,7 @@ module SolidusGlobalize
             end
             subqueries << "#{p_table}.#{name_col}"
 
-            Arel.sql("COALESCE(#{subqueries.join(", ")}) #{dir}")
+            "COALESCE(#{subqueries.join(", ")})"
           end
         end
       end
