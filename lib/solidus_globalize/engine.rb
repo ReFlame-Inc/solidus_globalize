@@ -2,7 +2,8 @@
 
 require "spree/core"
 require "globalize"
-require "friendly_id/globalize"
+require "solidus_globalize/friendly_id/globalize"
+require "solidus_globalize/friendly_id/globalize_history"
 
 module SolidusGlobalize
   class Engine < Rails::Engine
