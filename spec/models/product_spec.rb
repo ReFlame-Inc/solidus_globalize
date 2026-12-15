@@ -121,10 +121,11 @@ module Spree
             desc_rel = search_rel.descend_by_name
             post_distinct_rel = described_class.like_any([:name], ["Classic"]).ascend_by_name.distinct
 
+            quoted_products_table = Regexp.escape(described_class.connection.quote_table_name(described_class.table_name))
             [asc_rel, desc_rel, post_distinct_rel].each do |rel|
               sql = rel.to_sql
               expect(sql).to include("SELECT DISTINCT")
-              select_clause = sql[/SELECT DISTINCT (.*?) FROM "spree_products"/m, 1]
+              select_clause = sql[/SELECT DISTINCT (.*?) FROM #{quoted_products_table}/m, 1]
               order_expr = sql[/ORDER BY (.*?) (?:ASC|DESC)/m, 1]
               expect(order_expr).to be_present
               expect(select_clause).to include(order_expr)
