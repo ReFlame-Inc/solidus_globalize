@@ -157,6 +157,34 @@ RSpec.describe "Internalized FriendlyId::Globalize" do
       expect(I18n.with_locale(:en) { en_duplicate.my_slug }).not_to eq("camera")
     end
 
+    it "preserves locale-only uniqueness when chaining .where and .merge on scope_for_slug_generator" do
+      en_only = I18n.with_locale(:en) { article_class.create!(title: "English Camera", position: 1) }
+      es_same = I18n.with_locale(:es) { article_class.create!(title: "Camara Local", position: 1) }
+      candidate = I18n.with_locale(:es) { article_class.create!(title: "Candidato", position: 2) }
+
+      I18n.with_locale(:es) do
+        base_scope = candidate.send(:scope_for_slug_generator)
+        expect(base_scope.extending_values).to include(FriendlyId::Globalize::LocaleOnlyScope)
+        expect(base_scope.instance_variable_defined?(:@_friendly_id_globalize_locale_only)).to be(false)
+
+        chained_scopes = [
+          base_scope.where(position: 1),
+          base_scope.merge(article_class.where(position: 1)),
+          article_class.where(position: 1).merge(base_scope)
+        ]
+
+        chained_scopes.each do |scoped|
+          expect(scoped.exists_by_friendly_id?("english-camera")).to be(false)
+          expect(scoped.exists_by_friendly_id?("camara-local")).to be(true)
+        end
+
+        # Normal friendly lookups still respect configured fallbacks
+        expect(article_class.friendly.exists_by_friendly_id?("english-camera")).to be(true)
+        expect(article_class.friendly.find("english-camera")).to eq(en_only)
+        expect(article_class.friendly.find("camara-local")).to eq(es_same)
+      end
+    end
+
     it "resolves friendly.find and friendly.exists? in fallback priority order and retains all translations" do
       en_only = I18n.with_locale(:en) { article_class.create!(title: "Shared Slug") }
       I18n.with_locale(:de) { en_only.update!(title: "Deutscher Titel") }
@@ -200,6 +228,47 @@ RSpec.describe "Internalized FriendlyId::Globalize" do
       # Same slug in a different locale must NOT conflict with :en
       other_product = I18n.with_locale(:es) { create(:product, name: "Running Shoes") }
       expect(I18n.with_locale(:es) { other_product.slug }).to eq("running-shoes")
+    end
+
+    it "preserves locale-only uniqueness and translation scope when chaining .where and .merge on scope_for_slug_generator" do
+      en_only = I18n.with_locale(:en) { create(:product, name: "English Jacket") }
+      I18n.with_locale(:en) { en_only.update!(name: "English Coat", slug: nil) }
+
+      es_active = I18n.with_locale(:es) { create(:product, name: "Chaqueta Roja") }
+      es_historic = I18n.with_locale(:es) { create(:product, name: "Abrigo Viejo") }
+      I18n.with_locale(:es) { es_historic.update!(name: "Abrigo Nuevo", slug: nil) }
+
+      es_migrated = I18n.with_locale(:es) { create(:product, name: "Chaqueta Migrada") }
+      FriendlyId::Slug.where(sluggable: es_migrated).delete_all
+
+      candidate = I18n.with_locale(:es) { create(:product, name: "Producto Candidato") }
+
+      I18n.with_locale(:es) do
+        base_scope = candidate.send(:scope_for_slug_generator)
+        expect(base_scope.extending_values).to include(FriendlyId::Globalize::LocaleOnlyScope)
+        expect(base_scope.extending_values.any? { |mod| mod.is_a?(FriendlyId::Globalize::TranslationScope) }).to be(true)
+        expect(base_scope.instance_variable_defined?(:@_friendly_id_globalize_locale_only)).to be(false)
+        expect(base_scope.instance_variable_defined?(:@_friendly_id_globalize_translation_scope)).to be(false)
+
+        filter_ids = [en_only.id, es_active.id, es_historic.id, es_migrated.id]
+        chained_scopes = [
+          base_scope.where(id: filter_ids),
+          base_scope.merge(Spree::Product.where(id: filter_ids)),
+          Spree::Product.where(id: filter_ids).merge(base_scope)
+        ]
+
+        chained_scopes.each do |scoped|
+          expect(scoped.exists_by_friendly_id?("english-jacket")).to be(false)
+          expect(scoped.exists_by_friendly_id?("english-coat")).to be(false)
+          expect(scoped.exists_by_friendly_id?("chaqueta-roja")).to be(true)
+          expect(scoped.exists_by_friendly_id?("abrigo-viejo")).to be(true)
+          expect(scoped.exists_by_friendly_id?("chaqueta-migrada")).to be(true)
+        end
+
+        # Normal friendly lookups still resolve via fallbacks
+        expect(Spree::Product.friendly.exists_by_friendly_id?("english-jacket")).to be(true)
+        expect(Spree::Product.friendly.exists_by_friendly_id?("english-coat")).to be(true)
+      end
     end
 
     it "disambiguates colliding slug on update with a valid friendly_id_slugs join and locale filter" do
@@ -640,6 +709,11 @@ RSpec.describe "Internalized FriendlyId::Globalize" do
       I18n.with_locale(:es) do
         expect(klass.find("direct-find")).to eq(record)
         expect(klass.find("direct-find-v2")).to eq(record)
+
+        candidate = klass.create!(title: "Otro")
+        scope = candidate.send(:scope_for_slug_generator)
+        expect(scope.where(id: record.id).exists_by_friendly_id?("direct-find-v2")).to be(false)
+        expect(klass.where(id: record.id).merge(scope).exists_by_friendly_id?("direct-find-v2")).to be(false)
       end
     end
 

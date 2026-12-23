@@ -29,6 +29,19 @@ module FriendlyId
       end
     end
 
+    module LocaleOnlyScope
+      def friendly_id_globalize_locale_only?
+        true
+      end
+    end
+
+    class TranslationScope < Module
+      def initialize(translation_scope)
+        super()
+        define_method(:friendly_id_globalize_translation_scope) { translation_scope }
+      end
+    end
+
     module FinderMethods
       include ::FriendlyId::FinderMethods
 
@@ -54,8 +67,8 @@ module FriendlyId
       end
 
       def friendly_id_lookup_locales
-        if instance_variable_defined?(:@_friendly_id_globalize_locale_only) &&
-            @_friendly_id_globalize_locale_only
+        if respond_to?(:friendly_id_globalize_locale_only?, true) &&
+            friendly_id_globalize_locale_only?
           [::Globalize.locale.to_s]
         else
           ([::Globalize.locale] + Array(::Globalize.fallbacks(::Globalize.locale)))
@@ -66,9 +79,8 @@ module FriendlyId
       end
 
       def exists_in_translations?(slug_value, locales)
-        scope = if instance_variable_defined?(:@_friendly_id_globalize_translation_scope) &&
-            @_friendly_id_globalize_translation_scope
-          @_friendly_id_globalize_translation_scope
+        scope = if respond_to?(:friendly_id_globalize_translation_scope, true)
+          friendly_id_globalize_translation_scope || self
         else
           self
         end
@@ -220,9 +232,7 @@ module FriendlyId
     end
 
     def scope_for_slug_generator
-      relation = super
-      relation.instance_variable_set(:@_friendly_id_globalize_locale_only, true)
-      relation
+      super.extending(::FriendlyId::Globalize::LocaleOnlyScope)
     end
   end
 end

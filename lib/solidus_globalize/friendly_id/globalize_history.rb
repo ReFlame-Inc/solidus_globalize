@@ -74,13 +74,12 @@ module FriendlyId
       private
 
       def scope_for_slug_generator
-        relation = super.where(::FriendlyId::Slug.arel_table[:locale].eq(::Globalize.locale.to_s))
-        relation.instance_variable_set(:@_friendly_id_globalize_locale_only, true)
-        relation.instance_variable_set(
-          :@_friendly_id_globalize_translation_scope,
-          translation_scope_for_slug_generator
-        )
-        relation
+        super
+          .where(::FriendlyId::Slug.arel_table[:locale].eq(::Globalize.locale.to_s))
+          .extending(
+            ::FriendlyId::Globalize::LocaleOnlyScope,
+            ::FriendlyId::Globalize::TranslationScope.new(translation_scope_for_slug_generator)
+          )
       end
 
       def translation_scope_for_slug_generator
