@@ -17,6 +17,58 @@ module SolidusGlobalize
     end
 
     initializer "solidus_globalize.permitted_attributes", before: :load_config_initializers do
+      product_attributes = {
+        translations_attributes: [
+          :id,
+          :locale,
+          :name,
+          :description,
+          :meta_description,
+          :meta_keywords,
+          :meta_title,
+          :slug
+        ]
+      }
+      Spree::PermittedAttributes.product_attributes << product_attributes
+
+      product_property_attributes = {
+        translations_attributes: [
+          :id,
+          :locale,
+          :value
+        ]
+      }
+      Spree::PermittedAttributes.product_properties_attributes << product_property_attributes
+
+      option_type_attributes = {
+        translations_attributes: [
+          :id,
+          :locale,
+          :name,
+          :presentation
+        ]
+      }
+      Spree::PermittedAttributes.option_type_attributes << option_type_attributes
+
+      property_attributes = {
+        translations_attributes: [
+          :id,
+          :locale,
+          :name,
+          :presentation
+        ]
+      }
+      Spree::PermittedAttributes.property_attributes << property_attributes
+
+      taxonomy_attributes = {
+        translations_attributes: [
+          :id,
+          :locale,
+          :name
+        ]
+      }
+      Spree::PermittedAttributes.taxonomy_attributes << taxonomy_attributes
+
       taxon_attributes = {
         translations_attributes: [
           :id,

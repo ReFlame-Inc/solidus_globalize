@@ -29,6 +29,7 @@ RSpec.describe "Translations", :js do
         select2("pt-BR", from: "Select locale")
         within("#attr_fields .name.pt-BR") { fill_in_name "Geleia de perola" }
         click_on "Update"
+        expect(page).to have_current_path(spree.edit_admin_product_path(product.reload))
 
         click_on "Translations"
         select2("pt-BR", from: "Select locale")
@@ -48,6 +49,7 @@ RSpec.describe "Translations", :js do
         select2("pt-BR", from: "Select locale")
         within("#attr_fields .value.pt-BR") { fill_in_name "vermelho" }
         click_on "Update"
+        expect(page).to have_current_path(spree.admin_product_product_properties_path(product_property.product))
 
         visit spree.admin_product_product_properties_path(product_property.product)
         within_row(1) { click_icon :globe }
@@ -71,6 +73,7 @@ RSpec.describe "Translations", :js do
         select2("pt-BR", from: "Select locale")
         within("#attr_fields .presentation.pt-BR") { fill_in_name "tamanho" }
         click_on "Update"
+        expect(page).to have_current_path(spree.edit_admin_option_type_path(option_type))
 
         visit spree.admin_option_types_path
         within_row(1) { click_icon :globe }
@@ -107,6 +110,7 @@ RSpec.describe "Translations", :js do
         select2("pt-BR", from: "Select locale")
         within("#attr_fields .presentation.pt-BR") { fill_in_name "grande" }
         click_on "Update"
+        expect(page).to have_current_path(spree.edit_admin_option_type_path(option_type))
 
         visit spree.admin_option_types_path
         within_row(1) { click_icon :globe }
@@ -133,6 +137,7 @@ RSpec.describe "Translations", :js do
         select2("pt-BR", from: "Select locale")
         within("#attr_fields .presentation.pt-BR") { fill_in_name "Modelo" }
         click_on "Update"
+        expect(page).to have_current_path(spree.admin_properties_path)
 
         visit spree.admin_properties_path
         within_row(1) { click_icon :globe }
@@ -156,6 +161,7 @@ RSpec.describe "Translations", :js do
       select2("pt-BR", from: "Select locale")
       within("#attr_fields .name.pt-BR") { fill_in_name "Salve salve" }
       click_on "Update"
+      expect(page).to have_current_path(spree.edit_admin_promotion_path(promotion))
 
       visit spree.admin_promotions_path
       within_row(1) { click_icon :globe }
@@ -185,6 +191,7 @@ RSpec.describe "Translations", :js do
       select2("pt-BR", from: "Select locale")
       within("#attr_fields .name.pt-BR") { fill_in_name "Guitarras" }
       click_on "Update"
+      expect(page).to have_current_path(spree.admin_taxonomies_path)
 
       visit spree.admin_taxonomies_path
       within_row(1) { click_icon :globe }
@@ -206,12 +213,14 @@ RSpec.describe "Translations", :js do
       select2("pt-BR", from: "Select locale")
       within("#attr_fields .name.pt-BR") { fill_in_name "Acusticas" }
       click_on "Update"
+      expect(page).to have_current_path(spree.edit_admin_taxonomy_path(taxonomy))
 
       visit spree.admin_translations_path("taxons", taxon.id)
 
       # ensure we're not duplicating translated records on database
       expect {
         click_on "Update"
+        expect(page).to have_current_path(spree.edit_admin_taxonomy_path(taxonomy))
       }.not_to(change { taxon.translations.count })
 
       # ensure taxon is in root or it will not be visible
@@ -233,6 +242,7 @@ RSpec.describe "Translations", :js do
 
       within("#attr_fields .name.pt-BR") { fill_in_name "nome store" }
       click_on "Update"
+      expect(page).to have_no_current_path(spree.admin_translations_path("stores", store))
 
       visit spree.admin_translations_path("stores", store)
       select2("pt-BR", from: "Select locale")
@@ -254,6 +264,7 @@ RSpec.describe "Translations", :js do
       select2("pt-BR", from: "Select locale")
       within("#attr_fields .name.pt-BR") { fill_in_name "Entrega urgente" }
       click_on "Update"
+      expect(page).to have_no_current_path(spree.admin_translations_path("shipping_methods", shipping_method.id))
 
       visit spree.admin_translations_path("shipping_methods", shipping_method.id)
       select2("pt-BR", from: "Select locale")
@@ -284,6 +295,7 @@ RSpec.describe "Translations", :js do
     it "adds portugues to supported locales" do
       targetted_select2_search(language, from: "#store_available_locales_field input")
       click_on "Update"
+      expect(page).to have_text_like("has been successfully updated")
       expect(SolidusGlobalize::Config.supported_locales).to include(:"pt-BR")
     end
   end
@@ -310,6 +322,7 @@ RSpec.describe "Translations", :js do
       within("#attr_fields .slug.pt-BR") { fill_in_name "pt-BR_link" }
 
       click_on "Update"
+      expect(page).to have_current_path(spree.edit_admin_product_path("en_link"))
 
       visit spree.product_path "en_link"
       expect(page).to have_text_like "Product"
