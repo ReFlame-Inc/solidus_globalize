@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "spec_helper"
+require "securerandom"
 require File.expand_path("../../db/migrate/20191108162345_add_locale_to_friendly_id_slugs", __dir__)
 
 RSpec.describe AddLocaleToFriendlyIdSlugs do
@@ -16,9 +17,19 @@ RSpec.describe AddLocaleToFriendlyIdSlugs do
 
   let(:connection) { isolated_base.lease_connection }
   let(:migration) { described_class.new }
+  let(:pg_schema_name) { "add_locale_slugs_spec_#{Process.pid}_#{SecureRandom.hex(4)}" }
 
   before do
-    isolated_base.establish_connection(adapter: "sqlite3", database: ":memory:")
+    if ActiveRecord::Base.connection.adapter_name.match?(/sqlite/i)
+      isolated_base.establish_connection(adapter: "sqlite3", database: ":memory:")
+    elsif ActiveRecord::Base.connection.adapter_name.match?(/postg/i)
+      isolated_base.establish_connection(ActiveRecord::Base.connection_db_config.configuration_hash)
+      @created_pg_schema = pg_schema_name
+      connection.execute("CREATE SCHEMA #{connection.quote_table_name(@created_pg_schema)}")
+      connection.schema_search_path = @created_pg_schema
+    else
+      isolated_base.establish_connection(ActiveRecord::Base.connection_db_config.configuration_hash)
+    end
 
     connection.create_table :friendly_id_slugs, force: :cascade do |t|
       t.string :slug, null: false
@@ -38,6 +49,10 @@ RSpec.describe AddLocaleToFriendlyIdSlugs do
   end
 
   after do
+    if @created_pg_schema
+      connection.schema_search_path = "public"
+      connection.execute("DROP SCHEMA IF EXISTS #{connection.quote_table_name(@created_pg_schema)} CASCADE")
+    end
     isolated_base.remove_connection
   end
 

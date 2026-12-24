@@ -3,11 +3,12 @@ name: Test
 on:
   push:
     branches:
-      - master
+      - main
   pull_request:
   schedule:
     - cron: "0 0 * * 4" # every Thursday
   workflow_call:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -15,3 +16,8 @@ permissions:
 jobs:
   rspec:
     uses: solidusio/test-solidus-extension/.github/workflows/test.yml@main
+    with:
+      ruby_versions: '["4.0"]'
+      rails_versions: '["8.0", "8.1"]'
+      solidus_branches: '["v4.8"]'
+      databases: '["postgresql", "sqlite"]'

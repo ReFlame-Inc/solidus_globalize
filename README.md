@@ -24,6 +24,13 @@ Add the following to your `Gemfile`:
 gem 'solidus_globalize', github: 'solidusio-contrib/solidus_globalize'
 ```
 
+For Ruby 4 / Rails 8+, use the maintained `ReFlame-Inc/friendly_id-globalize` fork:
+
+```ruby
+gem 'friendly_id-globalize', github: 'ReFlame-Inc/friendly_id-globalize'
+gem 'solidus_globalize', github: 'solidusio-contrib/solidus_globalize'
+```
+
 Run `bundle install`
 
 You can use the generator to install migrations and append solidus_globalize assets to
