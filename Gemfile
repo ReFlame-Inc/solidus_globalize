@@ -23,6 +23,8 @@ gem "rails", ">0.a"
 # Provides basic authentication functionality for testing parts of your engine
 # gem 'solidus_auth_devise'
 
+gem "friendly_id-globalize", github: "ReFlame-Inc/friendly_id-globalize", ref: "89f523deda4e15faae476a27ec714ef7a7e63994"
+
 case ENV["DB"]
 when "mysql"
   gem "mysql2"

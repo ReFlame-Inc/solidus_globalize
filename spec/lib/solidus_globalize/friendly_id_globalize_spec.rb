@@ -2,7 +2,7 @@
 
 require "spec_helper"
 
-RSpec.describe "Internalized FriendlyId::Globalize" do
+RSpec.describe "FriendlyId::Globalize integration" do
   around do |example|
     previous_supported_locales = SolidusGlobalize::Config.supported_locales
     previous_fallbacks = Globalize.storage[:globalize_fallbacks]&.dup
@@ -16,173 +16,16 @@ RSpec.describe "Internalized FriendlyId::Globalize" do
     Globalize.storage[:globalize_locale] = previous_globalize_locale
   end
 
-  describe "non-Globalize model with use: :history" do
-    let(:model_class) do
-      klass = Class.new(ActiveRecord::Base) do
-        self.table_name = "test_plain_history_items"
-
-        extend FriendlyId
-
-        friendly_id :name, use: :history
-      end
-      stub_const("TestPlainHistoryItem", klass)
-    end
-
-    before do
-      ActiveRecord::Base.connection.create_table(:test_plain_history_items, force: true) do |t|
-        t.string :name
-        t.string :slug
-      end
-    end
-
-    after do
-      FriendlyId::Slug.where(sluggable_type: "TestPlainHistoryItem").delete_all
-      ActiveRecord::Base.connection.drop_table(:test_plain_history_items, if_exists: true)
-    end
-
-    it "stays on official FriendlyId::History without calling translations" do
-      expect(model_class.friendly_id_config.finder_methods).to eq(FriendlyId::History::FinderMethods)
-      expect(model_class.friendly_id_config.dependent_value).to eq(:destroy)
-
-      first = model_class.create!(name: "Plain Item")
-      expect(first.slug).to eq("plain-item")
-      expect(model_class.friendly.find("plain-item")).to eq(first)
-
-      first.update!(name: "Renamed Item", slug: nil)
-      expect(first.slug).to eq("renamed-item")
-      expect(model_class.friendly.find("plain-item")).to eq(first)
-      expect(model_class.friendly.find("renamed-item")).to eq(first)
-
-      second = model_class.create!(name: "Renamed Item")
-      expect(second.slug).to start_with("renamed-item-")
-      expect(second.slug).not_to eq("renamed-item")
-
-      second.update!(name: "Plain Item", slug: nil)
-      expect(second.slug).to start_with("plain-item-")
-      expect(second.slug).not_to eq("plain-item")
-    end
-  end
-
-  describe "Globalize-only model with use: :globalize and custom slug_column:" do
-    let(:article_class) do
-      klass = stub_const("TestGlobalizeArticle", Class.new(ActiveRecord::Base))
-      klass.class_eval do
-        self.table_name = "test_globalize_articles"
-
-        translates :title, :my_slug, fallbacks_for_empty_translations: true
-        accepts_nested_attributes_for :translations
-
-        extend FriendlyId
-
-        friendly_id :title, use: :globalize, slug_column: :my_slug
-      end
-      klass
-    end
-
-    before do
-      ActiveRecord::Base.connection.create_table(:test_globalize_articles, force: true) do |t|
-        t.integer :position
-      end
-      ActiveRecord::Base.connection.create_table(:test_globalize_article_translations, force: true) do |t|
-        t.integer :test_globalize_article_id, null: false
-        t.string :locale, null: false
-        t.string :title
-        t.string :my_slug
-        t.timestamps null: false
-      end
-      Globalize.fallbacks = {en: [:en, :es, :de], es: [:es, :en, :de], de: [:de, :en, :es]}
-    end
-
-    after do
-      ActiveRecord::Base.connection.drop_table(:test_globalize_article_translations, if_exists: true)
-      ActiveRecord::Base.connection.drop_table(:test_globalize_articles, if_exists: true)
-    end
-
-    it "raises an error when used on a model without translates" do
-      expect {
-        Class.new(ActiveRecord::Base) do
-          self.table_name = "test_globalize_articles"
-          extend FriendlyId
-
-          friendly_id :position, use: :globalize
-        end
-      }.to raise_error(RuntimeError, /Globalize/)
-    end
-
-    it "generates per-locale slugs without fabricating untouched locales" do
-      article = I18n.with_locale(:en) { article_class.create!(title: "Hello World") }
-      expect(I18n.with_locale(:en) { article.my_slug }).to eq("hello-world")
-      expect(article.translations.pluck(:locale)).to eq(["en"])
-
-      I18n.with_locale(:es) { article.update!(title: "Hola Mundo") }
-      article.reload
-      expect(I18n.with_locale(:en) { article.my_slug }).to eq("hello-world")
-      expect(I18n.with_locale(:es) { article.my_slug }).to eq("hola-mundo")
-      expect(article.translations.pluck(:locale)).to contain_exactly("en", "es")
-
-      # Updating a non-translated column while in :de must NOT fabricate a :de translation
-      I18n.with_locale(:de) { article.update!(position: 42) }
-      article.reload
-      expect(article.translations.pluck(:locale)).to contain_exactly("en", "es")
-    end
-
-    it "supports set_friendly_id and nested translations_attributes" do
-      article = article_class.create!(
-        translations_attributes: {
-          a: {locale: "fr", title: "Guerre et Paix"},
-          b: {locale: "es", title: "Guerra y Paz"}
-        }
-      )
-      expect(I18n.with_locale(:fr) { article.my_slug }).to eq("guerre-et-paix")
-      expect(I18n.with_locale(:es) { article.my_slug }).to eq("guerra-y-paz")
-
-      article.set_friendly_id("Krieg und Frieden", :de)
-      article.set_friendly_id("Nueva Guerra", :es)
-      article.save!
-      article.reload
-
-      expect(I18n.with_locale(:de) { article.my_slug }).to eq("krieg-und-frieden")
-      expect(I18n.with_locale(:es) { article.my_slug }).to eq("nueva-guerra")
-      expect(I18n.with_locale(:fr) { article.my_slug }).to eq("guerre-et-paix")
-    end
-
-    it "avoids cross-locale false conflicts while disambiguating same-locale duplicates" do
-      en_article = I18n.with_locale(:en) { article_class.create!(title: "Camera") }
-      es_article = I18n.with_locale(:es) { article_class.create!(title: "Camera") }
-      en_duplicate = I18n.with_locale(:en) { article_class.create!(title: "Camera") }
-
-      expect(I18n.with_locale(:en) { en_article.my_slug }).to eq("camera")
-      expect(I18n.with_locale(:es) { es_article.my_slug }).to eq("camera")
-      expect(I18n.with_locale(:en) { en_duplicate.my_slug }).to start_with("camera-")
-      expect(I18n.with_locale(:en) { en_duplicate.my_slug }).not_to eq("camera")
-    end
-
-    it "resolves friendly.find and friendly.exists? in fallback priority order and retains all translations" do
-      en_only = I18n.with_locale(:en) { article_class.create!(title: "Shared Slug") }
-      I18n.with_locale(:de) { en_only.update!(title: "Deutscher Titel") }
-      es_match = I18n.with_locale(:es) { article_class.create!(title: "Shared Slug") }
-
-      I18n.with_locale(:es) do
-        found = article_class.friendly.find("shared-slug")
-        expect(found).to eq(es_match)
-        expect(article_class.friendly.exists?("shared-slug")).to be(true)
-      end
-
-      I18n.with_locale(:de) do
-        # :de has no "shared-slug", fallback order is [:de, :en, :es], so :en wins over :es!
-        found = article_class.friendly.find("shared-slug")
-        expect(found).to eq(en_only)
-        expect(found.translations.map(&:locale)).to contain_exactly(:en, :de)
-        expect(article_class.friendly.exists?("shared-slug")).to be(true)
-        expect(article_class.friendly.exists?("missing-slug")).to be(false)
-      end
-    end
-  end
-
   describe "Spree::Product with use: [:history, :globalize]" do
     before do
       SolidusGlobalize::Config.supported_locales = [:en, :es, :fr, :de]
       SolidusGlobalize::Fallbacks.config!
+    end
+
+    it "loads FriendlyId::Globalize::History from the external friendly_id-globalize gem" do
+      expect(defined?(SolidusGlobalize::FriendlyId)).to be_nil
+      expect(Spree::Product.friendly_id_config.finder_methods).to eq(FriendlyId::Globalize::History::FinderMethods)
+      expect(Spree::Taxon.friendly_id_config.finder_methods).to eq(FriendlyId::Globalize::History::FinderMethods)
     end
 
     it "generates per-locale slugs across en, es, fr, de and avoids cross-locale false conflicts" do
@@ -365,39 +208,6 @@ RSpec.describe "Internalized FriendlyId::Globalize" do
       end
     end
 
-    it "never pollutes friendly_id_slugs with fallback slugs when a translation has a blank slug" do
-      klass = stub_const("TestBlankSlugHistoryItem", Class.new(ActiveRecord::Base))
-      ActiveRecord::Base.connection.create_table(:test_blank_slug_history_items, force: true)
-      ActiveRecord::Base.connection.create_table(:test_blank_slug_history_item_translations, force: true) do |t|
-        t.integer :test_blank_slug_history_item_id, null: false
-        t.string :locale, null: false
-        t.string :title
-        t.string :slug
-        t.timestamps null: false
-      end
-
-      begin
-        klass.class_eval do
-          self.table_name = "test_blank_slug_history_items"
-          translates :title, :slug, fallbacks_for_empty_translations: true
-          extend FriendlyId
-
-          friendly_id :title, use: [:history, :globalize]
-        end
-
-        item = I18n.with_locale(:en) { klass.create!(title: "English Only") }
-        item.translations.create!(locale: "fr", title: nil, slug: nil)
-        item.save!
-
-        expect(FriendlyId::Slug.where(sluggable: item, locale: "en").pluck(:slug)).to eq(["english-only"])
-        expect(FriendlyId::Slug.where(sluggable: item, locale: "fr")).to be_empty
-      ensure
-        FriendlyId::Slug.where(sluggable_type: "TestBlankSlugHistoryItem").delete_all
-        ActiveRecord::Base.connection.drop_table(:test_blank_slug_history_item_translations, if_exists: true)
-        ActiveRecord::Base.connection.drop_table(:test_blank_slug_history_items, if_exists: true)
-      end
-    end
-
     it "does not fabricate a localized translation or history when updating an en-only product in another locale" do
       product = I18n.with_locale(:en) { create(:product, name: "Wool Coat") }
 
@@ -525,146 +335,6 @@ RSpec.describe "Internalized FriendlyId::Globalize" do
         sql.match?(/SELECT\s+DISTINCT\b.*ORDER\s+BY\b.*friendly_id_slugs/im)
       end
       expect(invalid_distinct_order_queries).to be_empty
-    end
-  end
-
-  describe "module combinations and ordering" do
-    before do
-      Globalize.fallbacks = {en: [:en, :es], es: [:es, :en]}
-      ActiveRecord::Base.connection.create_table(:test_combo_records, force: true) do |t|
-        t.integer :tenant_id
-      end
-      ActiveRecord::Base.connection.create_table(:test_combo_record_translations, force: true) do |t|
-        t.integer :test_combo_record_id, null: false
-        t.string :locale, null: false
-        t.string :title
-        t.string :slug
-        t.string :permalink
-        t.timestamps null: false
-      end
-    end
-
-    after do
-      FriendlyId::Slug.where(
-        sluggable_type: %w[
-          TestReverseOrderRecord
-          TestCustomColumnHistoryRecord
-          TestFindersHistoryRecord
-          TestScopedHistoryRecord
-        ]
-      ).delete_all
-      ActiveRecord::Base.connection.drop_table(:test_combo_record_translations, if_exists: true)
-      ActiveRecord::Base.connection.drop_table(:test_combo_records, if_exists: true)
-    end
-
-    it "supports use: [:globalize, :history] in reverse order and preserves finder_methods on re-invocation" do
-      klass = stub_const("TestReverseOrderRecord", Class.new(ActiveRecord::Base))
-      klass.class_eval do
-        self.table_name = "test_combo_records"
-        translates :title, :slug,
-          table_name: "test_combo_record_translations",
-          foreign_key: :test_combo_record_id,
-          fallbacks_for_empty_translations: true
-
-        extend FriendlyId
-
-        friendly_id :title, use: [:globalize, :history]
-      end
-
-      expect(klass.friendly_id_config.finder_methods).to eq(FriendlyId::Globalize::History::FinderMethods)
-
-      # Re-invoking friendly_id with :history must NOT clobber Globalize::History::FinderMethods
-      klass.friendly_id :title, use: [:globalize, :history]
-      expect(klass.friendly_id_config.finder_methods).to eq(FriendlyId::Globalize::History::FinderMethods)
-
-      first = I18n.with_locale(:en) { klass.create!(title: "Alpha") }
-      I18n.with_locale(:es) { first.update!(title: "Alfa") }
-      I18n.with_locale(:es) { first.update!(title: "Alfa Dos", slug: nil) }
-
-      I18n.with_locale(:es) do
-        expect(klass.friendly.find("alfa")).to eq(first)
-        expect(klass.friendly.find("alfa-dos")).to eq(first)
-      end
-
-      second = I18n.with_locale(:en) { klass.create!(title: "Beta") }
-      second.update!(title: "Alpha", slug: nil)
-      expect(second.slug).to start_with("alpha-")
-      expect(second.slug).not_to eq("alpha")
-    end
-
-    it "supports use: [:history, :globalize] with custom slug_column: :permalink" do
-      klass = stub_const("TestCustomColumnHistoryRecord", Class.new(ActiveRecord::Base))
-      klass.class_eval do
-        self.table_name = "test_combo_records"
-        translates :title, :permalink,
-          table_name: "test_combo_record_translations",
-          foreign_key: :test_combo_record_id,
-          fallbacks_for_empty_translations: true
-
-        extend FriendlyId
-
-        friendly_id :title, use: [:history, :globalize], slug_column: :permalink
-      end
-
-      record = I18n.with_locale(:en) { klass.create!(title: "Shoes") }
-      I18n.with_locale(:es) { record.update!(title: "Zapatos") }
-      I18n.with_locale(:es) { record.update!(title: "Calzado", permalink: nil) }
-
-      expect(I18n.with_locale(:en) { record.permalink }).to eq("shoes")
-      expect(I18n.with_locale(:es) { record.permalink }).to eq("calzado")
-
-      I18n.with_locale(:es) do
-        expect(klass.friendly.find("zapatos")).to eq(record)
-        expect(klass.friendly.find("calzado")).to eq(record)
-        expect(klass.friendly.find("shoes")).to eq(record)
-      end
-    end
-
-    it "supports use: [:finders, :globalize, :history] for direct Model.find lookups" do
-      klass = stub_const("TestFindersHistoryRecord", Class.new(ActiveRecord::Base))
-      klass.class_eval do
-        self.table_name = "test_combo_records"
-        translates :title, :slug,
-          table_name: "test_combo_record_translations",
-          foreign_key: :test_combo_record_id,
-          fallbacks_for_empty_translations: true
-
-        extend FriendlyId
-
-        friendly_id :title, use: [:finders, :globalize, :history]
-      end
-
-      record = I18n.with_locale(:en) { klass.create!(title: "Direct Find") }
-      I18n.with_locale(:en) { record.update!(title: "Direct Find V2", slug: nil) }
-
-      I18n.with_locale(:es) do
-        expect(klass.find("direct-find")).to eq(record)
-        expect(klass.find("direct-find-v2")).to eq(record)
-      end
-    end
-
-    it "supports use: [:scoped, :history, :globalize] per scope and locale" do
-      klass = stub_const("TestScopedHistoryRecord", Class.new(ActiveRecord::Base))
-      klass.class_eval do
-        self.table_name = "test_combo_records"
-        translates :title, :slug,
-          table_name: "test_combo_record_translations",
-          foreign_key: :test_combo_record_id,
-          fallbacks_for_empty_translations: true
-
-        extend FriendlyId
-
-        friendly_id :title, use: [:scoped, :history, :globalize], scope: :tenant_id
-      end
-
-      tenant_one = I18n.with_locale(:en) { klass.create!(tenant_id: 1, title: "Shared") }
-      tenant_two = I18n.with_locale(:en) { klass.create!(tenant_id: 2, title: "Shared") }
-      tenant_one_dup = I18n.with_locale(:en) { klass.create!(tenant_id: 1, title: "Shared") }
-
-      expect(tenant_one.slug).to eq("shared")
-      expect(tenant_two.slug).to eq("shared")
-      expect(tenant_one_dup.slug).to start_with("shared-")
-      expect(tenant_one_dup.slug).not_to eq("shared")
     end
   end
 end
