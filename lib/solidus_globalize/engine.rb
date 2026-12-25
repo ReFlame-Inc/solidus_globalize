@@ -106,6 +106,22 @@ module SolidusGlobalize
       Spree::PermittedAttributes.store_attributes << store_attributes
     end
 
+    initializer "solidus_globalize.sync_taxon_permitted_attributes", after: :load_config_initializers do
+      taxon_fields = Array(SolidusGlobalize::Config.translatable_fields["Spree::Taxon"]).map(&:to_sym)
+      next unless taxon_fields.include?(:slug)
+
+      unless ::Spree::PermittedAttributes.taxon_attributes.include?(:slug)
+        ::Spree::PermittedAttributes.taxon_attributes << :slug
+      end
+
+      taxon_translations_entry = ::Spree::PermittedAttributes.taxon_attributes.find do |attr|
+        attr.is_a?(Hash) && attr.key?(:translations_attributes)
+      end
+      if taxon_translations_entry && !taxon_translations_entry[:translations_attributes].include?(:slug)
+        taxon_translations_entry[:translations_attributes] << :slug
+      end
+    end
+
     # use rspec for tests
     config.generators do |g|
       g.test_framework :rspec

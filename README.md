@@ -88,6 +88,63 @@ from your Gemfile, add some records and then add `solidus_globalize` gem back yo
 errors like ``undefined method for nilClass`` because Globalize will try fetch
 translations that do not exist.*
 
+### Flat `:slug` mode for `Spree::Taxon`
+
+By default, `Spree::Taxon` binds `friendly_id` to hierarchical `:permalink`. If your storefront uses flat taxon URLs (for example `/collections/:slug`), you can switch `Spree::Taxon` to flat `:slug` mode while keeping `spree_taxons.permalink` as a single-locale column compatible with Solidus `/admin`.
+
+1. **Add the `slug` column to `spree_taxon_translations`** (keep it nullable so partial-field draft translations without `name` can be saved):
+
+```ruby
+class AddSlugToSpreeTaxonTranslations < ActiveRecord::Migration[8.0]
+  def change
+    add_column :spree_taxon_translations, :slug, :string
+    add_index :spree_taxon_translations, [:locale, :slug], unique: true
+  end
+end
+```
+
+2. **Configure `Spree::Taxon` translatable fields in an initializer** (`:permalink` and `:slug` are mutually exclusive; configuring both raises `ArgumentError` on boot):
+
+```ruby
+# config/initializers/solidus_globalize.rb
+SolidusGlobalize::Config[:translatable_fields]["Spree::Taxon"] = [
+  :name,
+  :description,
+  :meta_title,
+  :meta_description,
+  :meta_keywords,
+  :slug
+]
+```
+
+When `:slug` is enabled, `solidus_globalize` automatically:
+- binds `friendly_id :slug_candidates, use: [:history, :globalize], slug_column: :slug` and records flat slugs in `friendly_id_slugs`;
+- normalizes explicit slug inputs before conflict checks and syncs stashed Globalize attributes before validation;
+- adds `:slug` to both top-level `Spree::PermittedAttributes.taxon_attributes` and nested `translations_attributes`;
+- leaves `Spree::Taxon` single-locale `permalink` behavior intact for Solidus `/admin` tree moves and edit forms.
+
+3. **Optional host overrides (`slug_candidates` and disabling UUID conflict suffixes)**:
+
+```ruby
+# Both `class_eval` and `prepend` overrides are supported for `slug_candidates`.
+Spree::Taxon.class_eval do
+  def slug_candidates
+    [:name, [:name, :taxonomy_id]]
+  end
+
+  # Disable automatic UUID suffixes so model validations report conflicts instead.
+  def resolve_friendly_id_conflict(candidates)
+    candidates.first
+  end
+end
+
+Spree::Taxon::Translation.class_eval do
+  validates :slug, uniqueness: {scope: :locale}, allow_blank: true
+end
+```
+
+> **Note:** Always persist localized updates through `Spree::Taxon` (e.g. `taxon.update!(translations_attributes: ...)`), rather than calling `save!` directly on `Spree::Taxon::Translation`, so `FriendlyId` callbacks run and archive slug history.
+
 ---
 
 ## Contributing

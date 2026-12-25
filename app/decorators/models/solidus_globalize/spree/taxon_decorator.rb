@@ -3,13 +3,41 @@
 module SolidusGlobalize
   module Spree
     module TaxonDecorator
+      # Included into Spree::Taxon (below TaxonDecorator in MRO) so host apps
+      # can override `slug_candidates` via either `class_eval` or `prepend`.
+      module DefaultSlugCandidates
+        def slug_candidates
+          [:name]
+        end
+      end
+
+      def self.resolve_friendly_id_column(translatable_fields)
+        fields = Array(translatable_fields).map(&:to_sym)
+        has_permalink = fields.include?(:permalink)
+        has_slug = fields.include?(:slug)
+
+        if has_permalink && has_slug
+          raise ArgumentError,
+            "Spree::Taxon translatable_fields cannot include both :permalink and :slug " \
+            "(#{fields.inspect}). Configure either :permalink (hierarchical) or :slug (flat)."
+        end
+
+        return :permalink if has_permalink
+        return :slug if has_slug
+
+        nil
+      end
+
       def self.prepended(base)
-        translatable_fields = ::SolidusGlobalize::Config.translatable_fields[base.to_s]
+        translatable_fields = Array(::SolidusGlobalize::Config.translatable_fields[base.to_s]).map(&:to_sym)
+        friendly_id_column = resolve_friendly_id_column(translatable_fields)
+
         base.class_eval do
           translates(*translatable_fields, fallbacks_for_empty_translations: true)
           include SolidusGlobalize::Translatable
 
-          if translatable_fields.include?(:permalink)
+          case friendly_id_column
+          when :permalink
             friendly_id :permalink, use: [:history, :globalize], slug_column: :permalink
 
             skip_callback :validation, :before, :set_slug, raise: false
@@ -18,6 +46,13 @@ module SolidusGlobalize
             skip_callback :update, :after, :update_child_permalinks, raise: false
             skip_callback :save, :after, :cascade_translated_child_permalinks, raise: false
             after_save :cascade_translated_child_permalinks
+          when :slug
+            include ::SolidusGlobalize::Spree::TaxonDecorator::DefaultSlugCandidates
+
+            friendly_id :slug_candidates, use: [:history, :globalize], slug_column: :slug
+
+            before_validation :normalize_slug, prepend: true
+            before_validation :sync_stashed_translations_for_validation
           end
         end
       end
@@ -67,31 +102,94 @@ module SolidusGlobalize
         end
 
         locale = ::Globalize.locale.to_sym
-        write_translated_slug(build_permalink_for_locale(value, locale), locale)
+        write_translated_attribute(:permalink, build_permalink_for_locale(value, locale), locale)
       end
 
       def should_generate_new_friendly_id?
-        return super unless translated?(:permalink)
+        case friendly_id_config.slug_column&.to_sym
+        when :permalink
+          return super unless translated?(:permalink)
 
-        locale = ::Globalize.locale.to_sym
-        raw_permalink = raw_translated_attribute(locale, :permalink)
-        return false if raw_permalink.blank?
+          locale = ::Globalize.locale.to_sym
+          raw_permalink = raw_translated_attribute(locale, :permalink)
+          return false if raw_permalink.blank?
 
-        raw_permalink != persisted_translated_attribute(locale, :permalink)
+          raw_permalink != persisted_translated_attribute(locale, :permalink)
+        when :slug
+          return super unless translated?(:slug)
+
+          locale = ::Globalize.locale.to_sym
+          raw_translated_attribute(locale, :slug).blank? &&
+            has_raw_slug_source?(locale)
+        else
+          super
+        end
       end
 
       def normalize_friendly_id(value)
-        return super unless translated?(:permalink)
-        return "" if value.blank?
+        case friendly_id_config.slug_column&.to_sym
+        when :permalink
+          return super unless translated?(:permalink)
+          return "" if value.blank?
 
-        parts = value.to_s.split("/")
-        last_word = parts.pop
-        corrected_last_word = parameterize_permalink_segment(last_word, ::Globalize.locale)
+          parts = value.to_s.split("/")
+          last_word = parts.pop
+          corrected_last_word = parameterize_localized_segment(last_word, ::Globalize.locale)
 
-        (parts << corrected_last_word).join("/")
+          (parts << corrected_last_word).join("/")
+        when :slug
+          return super unless translated?(:slug)
+          return "" if value.blank?
+
+          normalized = parameterize_localized_segment(value, ::Globalize.locale)
+          limit = friendly_id_config.slug_limit
+          normalized = normalized[0...limit] if limit
+          normalized
+        else
+          super
+        end
       end
 
       private
+
+      def normalize_slug
+        return unless friendly_id_config.slug_column&.to_sym == :slug && translated?(:slug)
+
+        locales_for_slug_generation.each do |locale|
+          ::Globalize.with_locale(locale) do
+            raw_slug = raw_translated_attribute(locale, :slug)
+            next if raw_slug.nil?
+
+            normalized = normalize_friendly_id(raw_slug).presence
+            write_translated_slug(normalized, locale) if normalized != raw_slug
+          end
+        end
+      end
+
+      def sync_stashed_translations_for_validation
+        return unless friendly_id_config.slug_column&.to_sym == :slug && translated?(:slug)
+        return if globalize.stash.empty?
+
+        has_pending_attrs = globalize.stash.values.any?(&:present?)
+        return unless has_pending_attrs
+
+        translations.load_target if persisted? && !translations.loaded?
+
+        globalize.stash.each do |locale, attrs|
+          next if attrs.empty?
+
+          locale_sym = locale.to_sym
+          translation = existing_translation_for(locale_sym) || translations.build(locale: locale.to_s)
+          translation_caches[locale_sym] = translation
+          translation_caches[locale.to_s] = translation
+
+          attrs.each do |attr_name, value|
+            value = value.val if value.is_a?(Arel::Nodes::Casted)
+            setter = "#{attr_name}="
+            translation.public_send(setter, value) if translation.respond_to?(setter)
+          end
+        end
+      end
 
       def permalink_target_locales
         locales = []
@@ -122,7 +220,7 @@ module SolidusGlobalize
           raw_permalink.to_s.split("/").last
         end
 
-        tail = parameterize_permalink_segment(tail_source, locale)
+        tail = parameterize_localized_segment(tail_source, locale)
         new_permalink = build_permalink_for_locale(tail, locale)
         if new_permalink != persisted_permalink
           @_changed_permalink_locales ||= []
@@ -130,7 +228,7 @@ module SolidusGlobalize
         end
         return if new_permalink == raw_permalink && new_permalink == persisted_permalink
 
-        write_translated_slug(new_permalink, locale)
+        write_translated_attribute(:permalink, new_permalink, locale)
       end
 
       def cascade_translated_child_permalinks
@@ -179,7 +277,7 @@ module SolidusGlobalize
         locales.map(&:to_sym).uniq
       end
 
-      def parameterize_permalink_segment(text, locale = ::Globalize.locale)
+      def parameterize_localized_segment(text, locale = ::Globalize.locale)
         return "" if text.blank?
 
         transliterate_locale = ::I18n.locale_available?(locale) ? locale : ::I18n.default_locale
@@ -222,8 +320,11 @@ module SolidusGlobalize
 
         return nil if parent_id.blank?
 
-        permalinks_by_locale = ::Spree::Taxon::Translation
-          .where(spree_taxon_id: parent_id, locale: candidate_locales.map(&:to_s))
+        permalinks_by_locale = self.class.translation_class
+          .where(
+            self.class.translation_options[:foreign_key] => parent_id,
+            :locale => candidate_locales.map(&:to_s)
+          )
           .pluck(:locale, :permalink)
           .to_h
 
@@ -243,6 +344,18 @@ module SolidusGlobalize
           parent.changed? ||
           parent.globalize.stash.values.any?(&:present?) ||
           parent.translations.target.any? { |t| t.new_record? || t.changed? }
+      end
+
+      def write_translated_attribute(attr_name, value, locale = ::Globalize.locale)
+        locale_sym = locale.to_sym
+        write_attribute(attr_name, value, locale: locale_sym)
+        translation = if respond_to?(:existing_translation_for, true)
+          existing_translation_for(locale_sym)
+        else
+          translations.target.detect { |t| !t.marked_for_destruction? && t.locale.to_s == locale_sym.to_s } ||
+            translation_for(locale_sym, false)
+        end
+        translation&.public_send("#{attr_name}=", value)
       end
 
       ::Spree::Taxon.prepend self
